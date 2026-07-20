@@ -1,0 +1,695 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>ศึกปราบพญามาร AR - ห้องเรียนครูมี่</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- MediaPipe Libraries -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <!-- Google Fonts: Prompt -->
+    <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;600;800&display=swap" rel="stylesheet">
+
+    <style>
+        body {
+            font-family: 'Prompt', sans-serif;
+            margin: 0;
+            overflow: hidden;
+            background-color: #111;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        /* Video / Canvas Layer */
+        #videoElement {
+            display: none; /* ซ่อนวิดีโอต้นฉบับ ใช้ Canvas วาดแทน */
+        }
+        
+        #outputCanvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            object-fit: cover; /* สำคัญมาก: ช่วยให้ภาพกล้องเต็มจอแบบไม่เสียสัดส่วน */
+            transform: scaleX(-1); /* กลับซ้ายขวาเหมือนกระจก */
+            z-index: 1;
+        }
+
+        /* Vignette Effect (ขอบมืด) */
+        .vignette {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            background: radial-gradient(circle, transparent 50%, rgba(0,0,0,0.8) 100%);
+            z-index: 2;
+            pointer-events: none;
+        }
+
+        /* UI Layer */
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 10;
+            pointer-events: none; /* ให้คลิกทะลุไปหา canvas ได้ (ถ้าต้องใช้เมาส์) */
+        }
+
+        /* Glassmorphism */
+        .glass {
+            background: rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.3);
+        }
+
+        /* Boss Animation */
+        @keyframes floating {
+            0% { transform: translateY(0px); }
+            50% { transform: translateY(-15px); }
+            100% { transform: translateY(0px); }
+        }
+        .boss-floating {
+            animation: floating 3s ease-in-out infinite;
+            filter: drop-shadow(0 0 20px rgba(220, 38, 38, 0.8));
+        }
+
+        /* Orbs Animation */
+        @keyframes orb-float {
+            0% { transform: translateY(0) scale(1); }
+            50% { transform: translateY(-10px) scale(1.05); }
+            100% { transform: translateY(0) scale(1); }
+        }
+        .orb {
+            pointer-events: auto; /* ให้รับการคลิกเมาส์ได้ */
+            transition: all 0.2s ease;
+            animation: orb-float 4s ease-in-out infinite;
+        }
+        
+        .orb:nth-child(1) { animation-delay: 0s; }
+        .orb:nth-child(2) { animation-delay: 1s; }
+        .orb:nth-child(3) { animation-delay: 2s; }
+
+        .orb.hovered {
+            transform: scale(1.2) !important;
+            box-shadow: 0 0 30px 10px rgba(250, 204, 21, 0.8);
+            border-color: #facc15;
+            z-index: 20;
+        }
+
+        /* AR Cursor */
+        #ar-cursor {
+            position: absolute;
+            width: 40px;
+            height: 40px;
+            border: 3px solid rgba(255, 255, 255, 0.8);
+            border-radius: 50%;
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+            z-index: 100;
+            transition: width 0.1s, height 0.1s, border-color 0.1s, background-color 0.1s;
+            box-shadow: 0 0 10px rgba(255,255,255,0.5);
+            display: none; /* ซ่อนจนกว่าจะเจอมือ */
+        }
+        #ar-cursor.targeting {
+            width: 50px;
+            height: 50px;
+            border-color: #facc15; /* สีเหลืองเล็งเป้า */
+            background-color: rgba(250, 204, 21, 0.3);
+            border-style: dashed;
+            animation: spin 2s linear infinite;
+        }
+        #ar-cursor.pinching {
+            width: 30px;
+            height: 30px;
+            border-color: #22c55e;
+            background-color: rgba(34, 197, 94, 0.8);
+            border-style: solid;
+        }
+
+        @keyframes spin { 100% { transform: translate(-50%, -50%) rotate(360deg); } }
+
+        /* Effects */
+        .shake {
+            animation: shake 0.5s;
+        }
+        @keyframes shake {
+            0% { transform: translate(1px, 1px) rotate(0deg); }
+            10% { transform: translate(-1px, -2px) rotate(-1deg); }
+            20% { transform: translate(-3px, 0px) rotate(1deg); }
+            30% { transform: translate(3px, 2px) rotate(0deg); }
+            40% { transform: translate(1px, -1px) rotate(1deg); }
+            50% { transform: translate(-1px, 2px) rotate(-1deg); }
+            60% { transform: translate(-3px, 1px) rotate(0deg); }
+            70% { transform: translate(3px, 1px) rotate(-1deg); }
+            80% { transform: translate(-1px, -1px) rotate(1deg); }
+            90% { transform: translate(1px, 2px) rotate(0deg); }
+            100% { transform: translate(1px, -2px) rotate(-1deg); }
+        }
+
+        .damage-flash {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(220, 38, 38, 0.4);
+            z-index: 90;
+            pointer-events: none;
+            display: none;
+        }
+
+        /* Confetti */
+        .confetti {
+            position: absolute;
+            width: 10px;
+            height: 10px;
+            background-color: #f00;
+            z-index: 1000;
+            animation: fall linear forwards;
+        }
+        @keyframes fall {
+            to { transform: translateY(100vh) rotate(720deg); }
+        }
+    </style>
+</head>
+<body class="text-white">
+
+    <!-- Camera / AR Layer -->
+    <video id="videoElement" autoplay playsinline></video>
+    <canvas id="outputCanvas"></canvas>
+    <div class="vignette"></div>
+
+    <!-- Red Flash Effect for Damage -->
+    <div id="damageFlash" class="damage-flash"></div>
+
+    <!-- AR Cursor -->
+    <div id="ar-cursor"></div>
+
+    <!-- UI Layer -->
+    <div id="ui-layer" class="flex flex-col justify-between p-4 pb-8 h-full">
+        
+        <!-- Start Screen -->
+        <div id="startScreen" class="absolute inset-0 flex flex-col items-center justify-center bg-black/80 z-50 pointer-events-auto">
+            <div class="glass p-8 rounded-3xl text-center max-w-2xl w-[90%] mx-auto border-t-4 border-t-yellow-400">
+                <h2 class="text-xl md:text-2xl text-yellow-300 font-semibold mb-2">เกมสื่อการเรียนการสอน AR</h2>
+                <h1 class="text-4xl md:text-6xl font-extrabold mb-6 text-transparent bg-clip-text bg-gradient-to-r from-red-500 via-yellow-500 to-yellow-300 drop-shadow-lg">
+                    ศึกปราบพญามาร
+                </h1>
+                
+                <div class="bg-white/10 rounded-xl p-4 mb-8 border border-white/20">
+                    <p class="text-lg md:text-xl font-medium text-white mb-1">ชั้นประถมศึกษาปีที่ 5 วิชาสังคมศึกษา (พุทธประวัติ)</p>
+                    <hr class="border-white/20 my-2">
+                    <p class="text-sm md:text-base text-gray-300">
+                        <span class="text-yellow-400 font-semibold">ห้องเรียน:</span> ครูเอกตนัย สุดชะดา (ครูมี่)<br>
+                        โรงเรียนวัดจันทน์ สังกัดสำนักงานเขตพื้นที่การศึกษาประถมศึกษาชัยนาท
+                    </p>
+                </div>
+
+                <div class="text-left bg-black/40 p-4 rounded-xl mb-8 text-sm md:text-base border border-gray-600">
+                    <p class="text-yellow-400 font-bold mb-2">🎮 วิธีการเล่น:</p>
+                    <ul class="list-disc list-inside space-y-1 text-gray-200">
+                        <li>ใช้ <span class="text-yellow-300">กล้อง</span> เพื่อจับภาพมือของคุณ</li>
+                        <li>ใช้ <span class="text-yellow-300">นิ้วชี้เล็ง</span> ไปที่ลูกแก้วคำตอบ</li>
+                        <li>ทำท่า <span class="text-yellow-300">จีบนิ้ว (นิ้วชี้แตะนิ้วโป้ง)</span> เพื่อเลือกตอบ</li>
+                        <li>(หากกล้องไม่ทำงาน สามารถใช้เมาส์คลิกที่ลูกแก้วได้)</li>
+                    </ul>
+                </div>
+
+                <button id="startBtn" class="bg-gradient-to-r from-yellow-500 to-red-600 hover:from-yellow-400 hover:to-red-500 text-white font-bold py-4 px-10 rounded-full text-xl shadow-[0_0_20px_rgba(234,179,8,0.5)] transition-all transform hover:scale-105 disabled:opacity-50 disabled:cursor-not-allowed">
+                    กำลังโหลดเวทมนตร์...
+                </button>
+                <p id="loadingText" class="text-yellow-400 mt-4 animate-pulse">กำลังเชื่อมต่อ MediaPipe AI...</p>
+            </div>
+        </div>
+
+        <!-- HUD (Heads Up Display) -->
+        <div id="gameHUD" class="hidden flex-col h-full">
+            
+            <!-- Top: Boss Info -->
+            <div class="flex flex-col items-center mt-2">
+                <div class="text-5xl md:text-7xl boss-floating mb-2">👹</div>
+                <div class="w-full max-w-lg glass rounded-full h-6 md:h-8 p-1 relative overflow-hidden shadow-[0_0_15px_rgba(220,38,38,0.8)]">
+                    <div id="bossHPBar" class="bg-gradient-to-r from-red-600 to-red-400 h-full rounded-full w-full transition-all duration-500"></div>
+                    <span class="absolute inset-0 flex items-center justify-center text-xs md:text-sm font-bold text-white drop-shadow-md">พญามาร (Boss)</span>
+                </div>
+            </div>
+
+            <!-- Middle: Question & Feedback -->
+            <div class="flex-grow flex flex-col items-center justify-center relative">
+                <!-- Feedback Text (Correct/Wrong) -->
+                <div id="feedbackText" class="absolute top-0 text-5xl md:text-7xl font-black text-center opacity-0 transition-opacity duration-300 pointer-events-none drop-shadow-[0_5px_5px_rgba(0,0,0,1)] z-50">
+                    ยอดเยี่ยม!
+                </div>
+
+                <div class="glass p-6 md:p-10 rounded-3xl text-center max-w-3xl w-[90%] shadow-[0_0_30px_rgba(255,255,255,0.2)] border-t-2 border-white/40">
+                    <span class="text-yellow-400 font-bold text-lg md:text-xl block mb-2" id="questionNumber">คำถามที่ 1/10</span>
+                    <h2 id="questionText" class="text-2xl md:text-4xl font-bold leading-relaxed text-white drop-shadow-md">
+                        กำลังโหลดคำถาม...
+                    </h2>
+                </div>
+            </div>
+
+            <!-- Bottom: Answers and Player HP -->
+            <div class="flex flex-col items-center mb-4">
+                <!-- Orbs -->
+                <div id="orbsContainer" class="flex flex-wrap justify-center gap-4 md:gap-8 mb-8 w-full max-w-4xl px-4 pointer-events-auto">
+                    <!-- Orbs will be generated here -->
+                </div>
+
+                <!-- Player HP -->
+                <div class="self-start ml-4 glass px-4 py-2 rounded-full flex items-center gap-2 border-l-4 border-l-red-500">
+                    <span class="text-white font-bold mr-2 text-sm md:text-base">พลังชีวิต:</span>
+                    <div id="playerHearts" class="flex gap-1 text-2xl md:text-3xl filter drop-shadow-md">
+                        ❤️❤️❤️
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- End Screen -->
+        <div id="endScreen" class="hidden absolute inset-0 flex items-center justify-center bg-black/90 z-50 pointer-events-auto">
+            <div class="glass p-10 rounded-3xl text-center max-w-xl">
+                <h1 id="endTitle" class="text-5xl font-extrabold mb-4 drop-shadow-lg"></h1>
+                <p id="endDesc" class="text-xl mb-8 text-gray-200"></p>
+                <button onclick="location.reload()" class="bg-white text-black hover:bg-gray-200 font-bold py-3 px-8 rounded-full text-xl transition-transform hover:scale-105 shadow-lg">
+                    เล่นอีกครั้ง
+                </button>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        // --- ข้อมูลด่าน (Questions Data) ---
+        const rawQuestions = [
+            { q: "เจ้าชายสิทธัตถะประสูติที่ใด?", correct: "สวนลุมพินีวัน", wrong: ["พุทธคยา", "ป่าอิสิปตนมฤคทายวัน"] },
+            { q: "เทวทูต 4 ที่ทรงทอดพระเนตรเห็นคืออะไร?", correct: "คนแก่ เจ็บ ตาย สมณะ", wrong: ["ดิน น้ำ ลม ไฟ", "เกิด แก่ เจ็บ ตาย"] },
+            { q: "ม้าที่ทรงขี่ออกผนวชมีชื่อว่าอะไร?", correct: "ม้ากัณฐกะ", wrong: ["ม้าสีหมอก", "ม้านิลมังกร"] },
+            { q: "ทรงบำเพ็ญเพียรจนผ่ายผอมด้วยวิธีใด?", correct: "บำเพ็ญทุกรกิริยา", wrong: ["นั่งสมาธิ", "เดินจงกรม"] },
+            { q: "พระพุทธเจ้าตรัสรู้ใต้ต้นไม้อะไร?", correct: "ต้นพระศรีมหาโพธิ์", wrong: ["ต้นไทร", "ต้นสาละ"] },
+            { q: "หลักธรรมที่ทรงตรัสรู้คืออะไร?", correct: "อริยสัจ 4", wrong: ["เบญจศีล", "อิทธิบาท 4"] },
+            { q: "ทรงแสดงปฐมเทศนาโปรดใครเป็นกลุ่มแรก?", correct: "ปัญจวัคคีย์", wrong: ["ชฎิล 3 พี่น้อง", "พระอานนท์"] },
+            { q: "พระปฐมเทศนามีชื่อว่าอะไร?", correct: "ธัมมจักกัปปวัตตนสูตร", wrong: ["โอวาทปาติโมกข์", "อนัตตลักขณสูตร"] },
+            { q: "วันประสูติ ตรัสรู้ ปรินิพพาน ตรงกับวันใด?", correct: "ขึ้น 15 ค่ำ เดือน 6", wrong: ["ขึ้น 15 ค่ำ เดือน 3", "ขึ้น 15 ค่ำ เดือน 8"] },
+            { q: "เสด็จดับขันธ์ปรินิพพานที่เมืองใด?", correct: "กุสินารา", wrong: ["ราชคฤห์", "สาวัตถี"] }
+        ];
+
+        let questions = [];
+        let currentQIndex = 0;
+        let playerHP = 3;
+        let bossHP = 100;
+        let gameState = 'start'; // start, playing, end
+        
+        // DOM Elements
+        const startScreen = document.getElementById('startScreen');
+        const startBtn = document.getElementById('startBtn');
+        const loadingText = document.getElementById('loadingText');
+        const gameHUD = document.getElementById('gameHUD');
+        const questionText = document.getElementById('questionText');
+        const questionNumber = document.getElementById('questionNumber');
+        const orbsContainer = document.getElementById('orbsContainer');
+        const bossHPBar = document.getElementById('bossHPBar');
+        const playerHearts = document.getElementById('playerHearts');
+        const feedbackText = document.getElementById('feedbackText');
+        const damageFlash = document.getElementById('damageFlash');
+        const endScreen = document.getElementById('endScreen');
+        const endTitle = document.getElementById('endTitle');
+        const endDesc = document.getElementById('endDesc');
+        const arCursor = document.getElementById('ar-cursor');
+
+        // Helper: Shuffle Array
+        function shuffle(array) {
+            let currentIndex = array.length, randomIndex;
+            while (currentIndex != 0) {
+                randomIndex = Math.floor(Math.random() * currentIndex);
+                currentIndex--;
+                [array[currentIndex], array[randomIndex]] = [array[randomIndex], array[currentIndex]];
+            }
+            return array;
+        }
+
+        // --- Game Flow Functions ---
+        function initGame() {
+            startScreen.style.display = 'none';
+            gameHUD.classList.remove('hidden');
+            gameHUD.classList.add('flex');
+            
+            // Prepare questions (Shuffle)
+            questions = shuffle([...rawQuestions]);
+            currentQIndex = 0;
+            playerHP = 3;
+            bossHP = 100;
+            
+            updateHUD();
+            loadQuestion();
+            gameState = 'playing';
+            
+            // บังคับให้เล่นวิดีโอ (เผื่อเบราว์เซอร์ pause ไว้)
+            videoElement.play().catch(e => console.log("Video play error:", e));
+        }
+
+        function loadQuestion() {
+            if (currentQIndex >= questions.length) {
+                gameVictory();
+                return;
+            }
+
+            const qData = questions[currentQIndex];
+            questionNumber.innerText = `คำถามที่ ${currentQIndex + 1}/${questions.length}`;
+            questionText.innerText = qData.q;
+
+            // Prepare Answers
+            let answers = [
+                { text: qData.correct, isCorrect: true },
+                { text: qData.wrong[0], isCorrect: false },
+                { text: qData.wrong[1], isCorrect: false }
+            ];
+            answers = shuffle(answers);
+
+            // Render Orbs
+            orbsContainer.innerHTML = '';
+            answers.forEach((ans, index) => {
+                const orb = document.createElement('div');
+                orb.className = 'orb glass flex items-center justify-center rounded-[30px] p-4 text-center cursor-pointer border-2 border-white/30 shadow-[0_0_15px_rgba(255,255,255,0.1)] hover:border-white w-[90%] md:w-[250px] min-h-[80px] md:min-h-[100px] bg-gradient-to-br from-white/10 to-transparent';
+                
+                const textSpan = document.createElement('span');
+                textSpan.className = 'text-white font-semibold text-lg md:text-xl break-words drop-shadow-md';
+                textSpan.innerText = ans.text;
+                
+                orb.appendChild(textSpan);
+                orb.dataset.correct = ans.isCorrect;
+                
+                // Mouse Fallback
+                orb.onclick = () => handleAnswer(orb);
+                
+                orbsContainer.appendChild(orb);
+            });
+        }
+
+        function handleAnswer(orbElement) {
+            if (gameState !== 'playing') return;
+            
+            const isCorrect = orbElement.dataset.correct === 'true';
+
+            if (isCorrect) {
+                // Correct!
+                orbElement.style.backgroundColor = 'rgba(34, 197, 94, 0.6)'; // Green
+                orbElement.style.borderColor = '#22c55e';
+                showFeedback("ยอดเยี่ยม! 🎉", "#4ade80");
+                
+                bossHP -= 10;
+                bossHPBar.style.width = `${bossHP}%`;
+                
+                // Next Question delay
+                gameState = 'paused'; // Prevent multiple answers
+                setTimeout(() => {
+                    currentQIndex++;
+                    gameState = 'playing';
+                    loadQuestion();
+                }, 1500);
+
+            } else {
+                // Wrong!
+                orbElement.style.backgroundColor = 'rgba(239, 68, 68, 0.6)'; // Red
+                orbElement.style.borderColor = '#ef4444';
+                showFeedback("โดนโจมตี! 💥", "#f87171");
+                
+                // Screen shake & flash
+                document.body.classList.add('shake');
+                damageFlash.style.display = 'block';
+                setTimeout(() => {
+                    document.body.classList.remove('shake');
+                    damageFlash.style.display = 'none';
+                }, 500);
+
+                playerHP--;
+                updateHUD();
+
+                if (playerHP <= 0) {
+                    gameOver();
+                } else {
+                    // Hide the wrong orb
+                    orbElement.style.opacity = '0';
+                    orbElement.style.pointerEvents = 'none';
+                }
+            }
+        }
+
+        function updateHUD() {
+            let heartsStr = '';
+            for(let i=0; i<3; i++) {
+                heartsStr += i < playerHP ? '❤️' : '🖤';
+            }
+            playerHearts.innerText = heartsStr;
+            bossHPBar.style.width = `${bossHP}%`;
+        }
+
+        function showFeedback(text, color) {
+            feedbackText.innerText = text;
+            feedbackText.style.color = color;
+            feedbackText.style.opacity = '1';
+            feedbackText.style.transform = 'scale(1.2)';
+            
+            setTimeout(() => {
+                feedbackText.style.opacity = '0';
+                feedbackText.style.transform = 'scale(1)';
+            }, 1000);
+        }
+
+        function gameOver() {
+            gameState = 'end';
+            gameHUD.classList.add('hidden');
+            gameHUD.classList.remove('flex');
+            endScreen.classList.remove('hidden');
+            
+            endTitle.innerText = "คุณพ่ายแพ้ต่อกิเลส!";
+            endTitle.className = "text-5xl font-extrabold mb-4 text-red-500 drop-shadow-[0_0_10px_rgba(239,68,68,0.8)]";
+            endDesc.innerText = "พญามารแข็งแกร่งเกินไป จงฝึกฝนสมาธิและปัญญามาใหม่";
+            arCursor.style.display = 'none';
+        }
+
+        function gameVictory() {
+            gameState = 'end';
+            gameHUD.classList.add('hidden');
+            gameHUD.classList.remove('flex');
+            endScreen.classList.remove('hidden');
+            
+            endTitle.innerText = "ชนะแล้ว! 🎊";
+            endTitle.className = "text-5xl font-extrabold mb-4 text-yellow-400 drop-shadow-[0_0_15px_rgba(250,204,21,0.8)]";
+            endDesc.innerText = "ธรรมะย่อมชนะอธรรม คุณมีความรู้พุทธประวัติดีเยี่ยม!";
+            arCursor.style.display = 'none';
+            createConfetti();
+        }
+
+        function createConfetti() {
+            const colors = ['#fde047', '#3b82f6', '#ef4444', '#22c55e', '#a855f7'];
+            for (let i = 0; i < 150; i++) {
+                const conf = document.createElement('div');
+                conf.classList.add('confetti');
+                conf.style.left = Math.random() * 100 + 'vw';
+                conf.style.top = -10 + 'px';
+                conf.style.backgroundColor = colors[Math.floor(Math.random() * colors.length)];
+                conf.style.animationDuration = (Math.random() * 2 + 2) + 's';
+                conf.style.animationDelay = (Math.random() * 2) + 's';
+                document.body.appendChild(conf);
+            }
+        }
+
+        const videoElement = document.getElementById('videoElement');
+        const canvasElement = document.getElementById('outputCanvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        
+        let handsLoaded = false;
+        let cursorX = 0, cursorY = 0;
+        let pinchCooldown = false;
+
+        function onResults(results) {
+            // เมื่อโหลดเสร็จครั้งแรก
+            if (!handsLoaded) {
+                handsLoaded = true;
+                loadingText.innerText = "เวทมนตร์พร้อมแล้ว! (ค้นพบกล้อง)";
+                loadingText.classList.remove('animate-pulse');
+                loadingText.classList.add('text-green-400');
+                startBtn.innerText = "เข้าสู่โลก AR";
+                startBtn.disabled = false;
+                startBtn.onclick = initGame;
+            }
+
+            // --- 1. จัดการเรื่องขนาด Canvas (Aspect Ratio Fix) ---
+            // ให้ Canvas มีความกว้าง/สูง เท่ากับความละเอียดจริงของวิดีโอ (เช่น 640x480)
+            if (results.image && (canvasElement.width !== results.image.width || canvasElement.height !== results.image.height)) {
+                canvasElement.width = results.image.width;
+                canvasElement.height = results.image.height;
+            }
+
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            
+            // วาดภาพจากกล้องลง Canvas (ภาพจะไม่เบี้ยว เพราะ CSS object-fit: cover ช่วยยืดให้เต็มจอ)
+            canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+            // --- 2. การตรวจจับมือ ---
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0 && gameState === 'playing') {
+                arCursor.style.display = 'block'; // แสดงเคอร์เซอร์
+                
+                const landmarks = results.multiHandLandmarks[0];
+                
+                // วาดเส้นมือลงบน Canvas (จะทับกันพอดีเป๊ะ)
+                drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, {color: '#ffffff', lineWidth: 2});
+                drawLandmarks(canvasCtx, landmarks, {color: '#facc15', lineWidth: 1, radius: 4});
+
+                // ดึงตำแหน่งปลายนิ้วชี้ (8) และปลายนิ้วโป้ง (4)
+                const indexTip = landmarks[8];
+                const thumbTip = landmarks[4];
+
+                // --- 3. สมการแปลงพิกัด (Normalized 0-1) เป็นพิกัดหน้าจอจริง (Pixels) ---
+                // เนื่องจากเราใช้ object-fit: cover บน CSS เราต้องคำนวณว่าภาพจริงถูกขยาย/ตัดออกแค่ไหน
+                const vw = canvasElement.width;   // Video Width (e.g., 640)
+                const vh = canvasElement.height;  // Video Height (e.g., 480)
+                const ww = window.innerWidth;     // Window Width
+                const wh = window.innerHeight;    // Window Height
+                
+                const ratioVideo = vw / vh;
+                const ratioWin = ww / wh;
+                
+                let renderW, renderH, offsetX, offsetY;
+                
+                // จำลองพฤติกรรม object-fit: cover
+                if (ratioWin > ratioVideo) {
+                    renderW = ww;
+                    renderH = ww / ratioVideo;
+                    offsetX = 0;
+                    offsetY = (wh - renderH) / 2; // จอกว้างกว่า ตัดบนล่าง
+                } else {
+                    renderW = wh * ratioVideo;
+                    renderH = wh;
+                    offsetX = (ww - renderW) / 2; // จอสูงกว่า ตัดซ้ายขวา
+                    offsetY = 0;
+                }
+
+                // แปลงเป็นพิกัดหน้าจอ (Pixel)
+                // ต้องเอา ww ลบด้วยแกน X เพราะหน้าจอแสดงแบบกระจก (scaleX(-1))
+                let rawIx = offsetX + (indexTip.x * renderW);
+                cursorX = ww - rawIx; 
+                cursorY = offsetY + (indexTip.y * renderH);
+
+                let rawTx = offsetX + (thumbTip.x * renderW);
+                const tX = ww - rawTx;
+                const tY = offsetY + (thumbTip.y * renderH);
+
+                // ขยับ DOM Cursor
+                arCursor.style.left = `${cursorX}px`;
+                arCursor.style.top = `${cursorY}px`;
+
+                // --- 4. เช็คระยะการจีบนิ้ว (Pinch) ---
+                const dx = cursorX - tX;
+                const dy = cursorY - tY;
+                const distance = Math.sqrt(dx * dx + dy * dy);
+                
+                // เช็คการชนกับลูกแก้ว (Hover & Click)
+                checkInteractions(distance);
+
+            } else {
+                // ไม่เจอมือ
+                if (gameState === 'playing') arCursor.style.display = 'none';
+                resetOrbsHover();
+            }
+            
+            canvasCtx.restore();
+        }
+
+        // --- ระบบปฏิสัมพันธ์ (Hover และ Pinch) ---
+        function checkInteractions(pinchDist) {
+            const orbs = document.querySelectorAll('.orb');
+            let isHovering = false;
+            const pinchThreshold = 40; // ระยะความใกล้ของนิ้ว (pixel บนจอ) ที่ถือว่าจีบ
+
+            orbs.forEach(orb => {
+                const rect = orb.getBoundingClientRect();
+                // ขยายพื้นที่ hitbox เล็กน้อยให้จิ้มง่ายขึ้น
+                const padding = 10;
+                
+                if (cursorX >= rect.left - padding && cursorX <= rect.right + padding &&
+                    cursorY >= rect.top - padding && cursorY <= rect.bottom + padding) {
+                    
+                    isHovering = true;
+                    orb.classList.add('hovered');
+
+                    if (pinchDist < pinchThreshold && !pinchCooldown) {
+                        // Pinch triggered!
+                        arCursor.classList.add('pinching');
+                        pinchCooldown = true;
+                        
+                        // หน่วงเวลาเล็กน้อยให้เห็นแอนิเมชันจีบ
+                        setTimeout(() => {
+                            handleAnswer(orb);
+                            setTimeout(() => pinchCooldown = false, 1000); // Cooldown
+                            arCursor.classList.remove('pinching');
+                        }, 200);
+                    }
+                } else {
+                    orb.classList.remove('hovered');
+                }
+            });
+
+            if (isHovering && !arCursor.classList.contains('pinching')) {
+                arCursor.classList.add('targeting');
+            } else {
+                arCursor.classList.remove('targeting');
+            }
+        }
+
+        function resetOrbsHover() {
+            document.querySelectorAll('.orb').forEach(orb => orb.classList.remove('hovered'));
+            arCursor.classList.remove('targeting', 'pinching');
+        }
+
+        const hands = new Hands({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+        }});
+        
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
+            minTrackingConfidence: 0.7
+        });
+        
+        hands.onResults(onResults);
+
+        const camera = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 640,
+            height: 480
+        });
+        
+        // Start Camera
+        camera.start()
+        .then(() => {
+            console.log("Camera started");
+        })
+        .catch(err => {
+            console.error(err);
+            loadingText.innerText = "ไม่สามารถเปิดกล้องได้ กรุณาอนุญาตการเข้าถึงกล้อง (หรือใช้เมาส์เล่น)";
+            loadingText.classList.remove('animate-pulse');
+            loadingText.classList.add('text-red-400');
+            // Allow playing with mouse even if camera fails
+            startBtn.innerText = "เล่นด้วยเมาส์ (ปิด AR)";
+            startBtn.disabled = false;
+            startBtn.onclick = initGame;
+        });
+
+    </script>
+</body>
+</html>
